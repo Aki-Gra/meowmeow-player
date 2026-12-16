@@ -1,5 +1,7 @@
 package com.example.pocketfolderplayer.diagnostics
 
+import android.Manifest
+import android.os.Build
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -18,7 +20,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.example.pocketfolderplayer.PlaybackService
+import com.example.pocketfolderplayer.PlaybackStatusIcon
 import com.example.pocketfolderplayer.PlayerThemeChoice
 import com.example.pocketfolderplayer.swatch
 import java.io.IOException
@@ -44,6 +50,18 @@ internal fun PlayerSettingsScreen(
     var status by remember { mutableStateOf<String?>(null) }
     var pendingExport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val dark = isSystemInDarkTheme()
+    var showPlaybackIcon by remember { mutableStateOf(PlaybackStatusIcon.enabled(context)) }
+    var iconStatus by remember { mutableStateOf<String?>(null) }
+    fun setPlaybackIcon(show: Boolean) {
+        PlaybackStatusIcon.setEnabled(context, show)
+        showPlaybackIcon = show
+        iconStatus = null
+        PlaybackService.active?.refreshPlaybackIcon()
+    }
+    val requestIconPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) setPlaybackIcon(true)
+        else iconStatus = "Allow notifications in Android settings to show the playback icon."
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val content = pendingExport
         pendingExport = null
@@ -91,6 +109,28 @@ internal fun PlayerSettingsScreen(
                     }
                 }
             }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Playback icon", style = MaterialTheme.typography.titleMedium)
+                    Text("Show a quiet status bar icon only while music plays.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = showPlaybackIcon, modifier = Modifier.semantics {
+                    contentDescription = "Playback icon"
+                }, onCheckedChange = { show ->
+                    when {
+                        !show -> setPlaybackIcon(false)
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !PlaybackStatusIcon.hasPermission(context) ->
+                            requestIconPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        !PlaybackStatusIcon.notificationsAllowed(context) ->
+                            iconStatus = "Allow notifications in Android settings to show the playback icon."
+                        else -> setPlaybackIcon(true)
+                    }
+                })
+            }
+            iconStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         item {
             Text("Error logging", style = MaterialTheme.typography.titleLarge)
