@@ -36,6 +36,10 @@ class PlaybackService : MediaSessionService() {
     private var recoveringFromError = false
     private var fileActionTrack: String? = null
 
+    internal fun refreshPlaybackIcon() {
+        PlaybackStatusIcon.update(this, player.isPlaying)
+    }
+
     private fun currentTrackIdentity() =
         player.currentMediaItem?.mediaId?.let { documentIdentity(Uri.parse(it)) }
 
@@ -144,6 +148,7 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // Checkpoint periodically only while playing; keep failed-track history.
                 updatePositionCheckpoint(isPlaying)
+                refreshPlaybackIcon()
                 persistPlayback()
             }
 
@@ -287,6 +292,7 @@ class PlaybackService : MediaSessionService() {
         session?.release()
         session = null
         player.release()
+        PlaybackStatusIcon.clear(this)
         super.onDestroy()
     }
 }
