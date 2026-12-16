@@ -2,7 +2,7 @@ name: Build MeowMeow Music Player APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, "preview/player-visual"]
   pull_request:
     branches: [main]
   workflow_dispatch:
