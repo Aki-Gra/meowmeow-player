@@ -16,6 +16,13 @@ A small, offline, folder-based Android music player. Select a folder and play MP
 
 Supported audio containers are `.mp3` and `.mp4`; playback depends on the codecs supported by the phone. MP4 video is not displayed.
 
+## Local error logging
+
+Open **Folders → Error logging** to view, disable, clear, or manually export the last 100 entries.
+The player stores timestamps and fixed operation/error codes only. It never stores filenames,
+paths, track contents, exception messages or stack traces in the log and never uploads it automatically.
+Use **Add test entry** to try the feature without triggering an error.
+
 ## Build
 
 The project uses **Kotlin 2.2.20**, **Jetpack Compose**, **Media3**, **Android Gradle Plugin 8.11.1**, **Gradle 8.13**, **JDK 17**, Android compile SDK **36**, min SDK **26**.

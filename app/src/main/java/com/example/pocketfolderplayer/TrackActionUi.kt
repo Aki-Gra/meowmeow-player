@@ -21,11 +21,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import com.example.pocketfolderplayer.diagnostics.PlayerOperation
 
 internal class TrackActionUi(
     val busy: Boolean,
     val start: (TrackRequest) -> Unit
 )
+
+private fun TrackAction.logOperation(): PlayerOperation = when (this) {
+    TrackAction.COPY -> PlayerOperation.COPY
+    TrackAction.MOVE -> PlayerOperation.MOVE
+    TrackAction.DELETE -> PlayerOperation.DELETE
+}
 
 private data class Question(val title: String, val message: String, val accept: String,
     val cancel: String, val answer: CompletableDeferred<Boolean>)
@@ -133,7 +140,9 @@ internal fun trackActionUi(
                     check(files.source(request) == original) {
                         "The source track changed. Refresh the folder before trying again."
                     }
-                    files.delete(track.uri)
+                    files.delete(track.uri).also { removed ->
+                        if (!removed) context.playerErrorLog.record(action.logOperation(), IOException())
+                    }
                 }
                 if (!removed) {
                     notice(if (copied) "Copy saved, but the original wasn’t removed. Both copies remain."
@@ -152,6 +161,7 @@ internal fun trackActionUi(
             throw failure
         } catch (failure: Exception) {
             if (copied) {
+                context.playerErrorLog.record(action.logOperation(), failure)
                 notice("Copy saved, but the original couldn’t be removed. Check both folders.")
                 changed(request.copy(action = TrackAction.COPY), target)
             } else throw failure
@@ -179,6 +189,7 @@ internal fun trackActionUi(
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
+                    context.playerErrorLog.record(request.action.logOperation(), failure)
                     notice(when (failure) {
                         is SecurityException -> "Folder access was denied. The original was not changed."
                         is ExpectedFileOperationException, is IOException, is IllegalStateException ->

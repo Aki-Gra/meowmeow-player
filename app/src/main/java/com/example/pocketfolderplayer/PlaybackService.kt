@@ -19,6 +19,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionResult
 import android.net.Uri
+import com.example.pocketfolderplayer.diagnostics.PlayerOperation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -160,6 +161,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                playerErrorLog.record(PlayerOperation.PLAY_TRACK, error)
                 // Media3 enters STATE_IDLE immediately after this callback.
                 // Recover on the next main-loop turn, once that transition completes.
                 handler.post {
@@ -250,7 +252,8 @@ class PlaybackService : MediaSessionService() {
             player.prepare()
             if (requestedPlayback) player.play() else player.pause()
             Toast.makeText(this, "Skipped \"$name\".", Toast.LENGTH_SHORT).show()
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            playerErrorLog.record(PlayerOperation.RECOVER_PLAYBACK, failure)
             player.stop()
             Toast.makeText(this, "Unable to play this song. Playback stopped.", Toast.LENGTH_SHORT).show()
         } finally {

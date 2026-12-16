@@ -35,6 +35,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.pocketfolderplayer.diagnostics.PlayerDiagnosticsScreen
+import com.example.pocketfolderplayer.diagnostics.PlayerOperation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -54,7 +57,8 @@ class MainActivity : ComponentActivity() {
         val future = try {
             val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
             MediaController.Builder(this, token).buildAsync()
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            playerErrorLog.record(PlayerOperation.CONNECT, failure)
             connectionError = true
             return
         }
@@ -65,7 +69,8 @@ class MainActivity : ComponentActivity() {
                 try {
                     controller = future.get()
                     connectionError = false
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
+                    playerErrorLog.record(PlayerOperation.CONNECT, failure)
                     connectionError = true
                 }
             }
@@ -81,7 +86,8 @@ class MainActivity : ComponentActivity() {
             val folder = SavedFolder(uri.toString(), name)
             FolderStore.add(this, folder)
             pickedFolder = folder
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            playerErrorLog.record(PlayerOperation.PICK_FOLDER, failure)
             Toast.makeText(this, "Couldn't open that folder. Choose another one.", Toast.LENGTH_LONG).show()
         }
     }
@@ -112,7 +118,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER }
+private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER, DIAGNOSTICS }
 private data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
     val index: Int = -1,
@@ -194,8 +200,14 @@ private fun MusicApp(
         if (target != null && playingFolder != null && playingFolder.uri == target.toString() && playingController != null) {
             scope.launch {
                 val requestNumber = loadCounter
-                val items = runCatching { FolderScanner.scan(context, playingFolder) }.getOrNull()
-                    ?: return@launch
+                val items = try {
+                    FolderScanner.scan(context, playingFolder)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    context.playerErrorLog.record(PlayerOperation.READ_FOLDER, failure)
+                    return@launch
+                }
                 if (requestNumber != loadCounter || selectedFolder?.uri != playingFolder.uri) return@launch
                 // Insert only new items. Replacing the whole timeline would interrupt playback.
                 val wasEmpty = playingController.mediaItemCount == 0
@@ -226,9 +238,10 @@ private fun MusicApp(
         libraryTracks = emptyList()
         try {
             libraryTracks = FolderScanner.scan(context, folder)
-        } catch (failure: kotlinx.coroutines.CancellationException) {
+        } catch (failure: CancellationException) {
             throw failure
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            context.playerErrorLog.record(PlayerOperation.READ_FOLDER, failure)
             libraryError = true
         } finally {
             libraryLoading = false
@@ -244,6 +257,8 @@ private fun MusicApp(
         if (request != loadCounter) return
         loading = false
         val items = result.getOrElse {
+            if (it is CancellationException) throw it
+            context.playerErrorLog.record(PlayerOperation.READ_FOLDER, it)
             error = "Can't read ${folder.name}. Re-select it to restore access."
             return
         }
@@ -340,7 +355,9 @@ private fun MusicApp(
         }
     }
 
-    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS) { screen = Screen.FOLDERS }
+    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS || screen == Screen.DIAGNOSTICS) {
+        screen = Screen.FOLDERS
+    }
     val equalizer = if (controller != null) PlaybackService.active?.equalizer else null
     val noPlayableTracks = if (controller != null) PlaybackService.active?.noPlayableTracks == true else false
     Scaffold(
@@ -364,7 +381,8 @@ private fun MusicApp(
                 }
                 NavigationBar {
                     NavigationBarItem(
-                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS, onClick = { screen = Screen.FOLDERS },
+                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS ||
+                            screen == Screen.DIAGNOSTICS, onClick = { screen = Screen.FOLDERS },
                         icon = { Icon(Icons.Default.Folder, contentDescription = null) }, label = { Text("Folders") }
                     )
                     NavigationBarItem(
@@ -404,6 +422,9 @@ private fun MusicApp(
                 Screen.FOLDERS -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("My folders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { screen = Screen.DIAGNOSTICS }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Error logging")
+                        }
                         Button(onClick = onPickFolder, enabled = controller != null && !actions.busy) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
@@ -586,6 +607,7 @@ private fun MusicApp(
                         }
                     }
                 }
+                Screen.DIAGNOSTICS -> PlayerDiagnosticsScreen(context.playerErrorLog) { screen = Screen.FOLDERS }
                 Screen.EQUALISER -> {
                     Text("Equaliser", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))

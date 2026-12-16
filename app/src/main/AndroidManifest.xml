@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application
+        android:name=".PlayerApp"
         android:allowBackup="false"
         android:label="MeowMeow Music Player"
         android:icon="@drawable/meowmeow_icon"
