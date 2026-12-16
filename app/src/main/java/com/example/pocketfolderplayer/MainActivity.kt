@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { FOLDERS, PLAYER, EQUALISER }
+private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER }
 private data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
     val index: Int = -1,
@@ -119,7 +119,9 @@ private data class PlaybackSnapshot(
     val duration: Long = 0,
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_ALL,
-    val filename: String = ""
+    val filename: String = "",
+    val currentId: String? = null,
+    val playWhenReady: Boolean = false
 )
 
 private fun snapshot(controller: MediaController): PlaybackSnapshot {
@@ -131,7 +133,9 @@ private fun snapshot(controller: MediaController): PlaybackSnapshot {
         duration = duration,
         shuffle = controller.shuffleModeEnabled,
         repeat = controller.repeatMode,
-        filename = controller.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty()
+        filename = controller.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+        currentId = controller.currentMediaItem?.mediaId?.let { documentIdentity(Uri.parse(it)) },
+        playWhenReady = controller.playWhenReady
     )
 }
 
@@ -143,6 +147,13 @@ private fun formatTime(milliseconds: Long): String {
         String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
     }
 }
+
+private fun AudioTrack.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(uri.toString())
+    .setUri(uri)
+    .setMimeType(if (filename.endsWith(".mp3", true)) "audio/mpeg" else "audio/mp4")
+    .setMediaMetadata(MediaMetadata.Builder().setTitle(filename).build())
+    .build()
 
 @Composable
 private fun MusicApp(
@@ -163,6 +174,65 @@ private fun MusicApp(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var loadCounter by remember { mutableIntStateOf(0) }
+    var libraryFolder by remember { mutableStateOf<SavedFolder?>(null) }
+    var libraryTracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+    var libraryLoading by remember { mutableStateOf(false) }
+    var libraryError by remember { mutableStateOf(false) }
+    var libraryRevision by remember { mutableIntStateOf(0) }
+    var actionNotice by remember { mutableStateOf<String?>(null) }
+
+    val actions = trackActionUi(onChanged = { request, target ->
+        if (request.action != TrackAction.COPY) {
+            val id = documentIdentity(request.track.uri)
+            tracks = tracks.filterNot { documentIdentity(it.uri) == id }
+            libraryTracks = libraryTracks.filterNot { documentIdentity(it.uri) == id }
+        }
+        libraryRevision++
+        val playingFolder = selectedFolder
+        val playingController = controller
+        if (target != null && playingFolder != null && playingFolder.uri == target.toString() && playingController != null) {
+            scope.launch {
+                val requestNumber = loadCounter
+                val items = runCatching { FolderScanner.scan(context, playingFolder) }.getOrNull()
+                    ?: return@launch
+                if (requestNumber != loadCounter || selectedFolder?.uri != playingFolder.uri) return@launch
+                // Insert only new items. Replacing the whole timeline would interrupt playback.
+                val wasEmpty = playingController.mediaItemCount == 0
+                val existing = (0 until playingController.mediaItemCount).mapTo(hashSetOf()) {
+                    playingController.getMediaItemAt(it).mediaId
+                }
+                items.forEachIndexed { index, item ->
+                    if (existing.add(item.uri.toString())) {
+                        playingController.addMediaItem(index.coerceAtMost(playingController.mediaItemCount), item.toMediaItem())
+                    }
+                }
+                if (wasEmpty && playingController.mediaItemCount > 0) {
+                    playingController.pause()
+                    playingController.prepare()
+                }
+                tracks = items.filter { it.uri.toString() in existing }
+            }
+        }
+    }, onNotice = { actionNotice = it })
+
+    fun trackLocked(track: AudioTrack): Boolean = controller == null ||
+        !canManageTrack(documentIdentity(track.uri), playerInfo.currentId, playerInfo.playWhenReady)
+
+    LaunchedEffect(libraryFolder, libraryRevision) {
+        val folder = libraryFolder ?: return@LaunchedEffect
+        libraryLoading = true
+        libraryError = false
+        libraryTracks = emptyList()
+        try {
+            libraryTracks = FolderScanner.scan(context, folder)
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            libraryError = true
+        } finally {
+            libraryLoading = false
+        }
+    }
 
     suspend fun openFolder(folder: SavedFolder, autoPlay: Boolean, restore: Boolean, refresh: Boolean = false) {
         if (controller == null) return
@@ -188,14 +258,7 @@ private fun MusicApp(
                 FolderStore.clearPlayback(context)
                 error = "No MP3 or MP4 files in this folder. Subfolders aren't scanned."
             } else {
-                val mediaItems = items.map { track ->
-                    MediaItem.Builder()
-                        .setMediaId(track.uri.toString())
-                        .setUri(track.uri)
-                        .setMimeType(if (track.filename.endsWith(".mp3", true)) "audio/mpeg" else "audio/mp4")
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.filename).build())
-                        .build()
-                }
+                val mediaItems = items.map { it.toMediaItem() }
                 val savedId = if (restore) FolderStore.savedTrack(context) else null
                 val oldId = if (refresh) controller.currentMediaItem?.mediaId else null
                 val chosenId = savedId ?: oldId
@@ -290,16 +353,16 @@ private fun MusicApp(
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null)
                             Text(playerInfo.filename, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { if (playerInfo.isPlaying) controller.pause() else controller.play() }) {
-                                Icon(if (playerInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playerInfo.isPlaying) "Pause" else "Play")
+                            IconButton(onClick = { if (playerInfo.playWhenReady) controller.pause() else controller.play() }) {
+                                Icon(if (playerInfo.playWhenReady) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playerInfo.playWhenReady) "Pause" else "Play")
                             }
                         }
                     }
                 }
                 NavigationBar {
                     NavigationBarItem(
-                        selected = screen == Screen.FOLDERS, onClick = { screen = Screen.FOLDERS },
+                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS, onClick = { screen = Screen.FOLDERS },
                         icon = { Icon(Icons.Default.Folder, contentDescription = null) }, label = { Text("Folders") }
                     )
                     NavigationBarItem(
@@ -325,11 +388,21 @@ private fun MusicApp(
                 }
                 Spacer(Modifier.height(8.dp))
             }
+            actionNotice?.let { message ->
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { actionNotice = null }) { Text("Dismiss") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (actions.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             when (screen) {
                 Screen.FOLDERS -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("My folders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                        Button(onClick = onPickFolder, enabled = controller != null) {
+                        Button(onClick = onPickFolder, enabled = controller != null && !actions.busy) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
                             Text("Add")
@@ -353,7 +426,7 @@ private fun MusicApp(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(folders, key = { it.uri }) { folder ->
-                                ElevatedCard(onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } }) {
+                                ElevatedCard(onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } }, enabled = !actions.busy) {
                                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.width(12.dp))
@@ -362,6 +435,14 @@ private fun MusicApp(
                                             if (folder.uri == selectedFolder?.uri) Text("Current playlist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         }
                                         IconButton(onClick = {
+                                            libraryTracks = emptyList()
+                                            libraryFolder = folder
+                                            libraryRevision++
+                                            screen = Screen.LIBRARY_TRACKS
+                                        }) {
+                                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Browse tracks in ${folder.name}")
+                                        }
+                                        IconButton(enabled = !actions.busy, onClick = {
                                             FolderStore.remove(context, folder.uri)
                                             folders = FolderStore.all(context)
                                             if (folder.uri == selectedFolder?.uri) {
@@ -380,6 +461,27 @@ private fun MusicApp(
                         }
                     }
                 }
+                Screen.LIBRARY_TRACKS -> {
+                    val folder = libraryFolder
+                    TextButton(onClick = { screen = Screen.FOLDERS }) { Text("Back to folders") }
+                    Text(folder?.name.orEmpty(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    if (libraryLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (libraryError) Text("Can’t read this folder. Re-select it to restore access.")
+                    if (!libraryLoading && !libraryError && libraryTracks.isEmpty()) {
+                        EmptyMessage("No supported music files", "Only MP3 and MP4 files directly in this folder are shown.")
+                    }
+                    if (folder != null) {
+                        LazyColumn(modifier = Modifier.weight(1f)) {
+                            items(libraryTracks, key = { it.uri.toString() }) { track ->
+                                ListItem(
+                                    headlineContent = { Text(track.filename, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingContent = { Icon(Icons.Default.MusicNote, contentDescription = null) },
+                                    trailingContent = { TrackActionsMenu(track, folder, actions, trackLocked(track)) }
+                                )
+                            }
+                        }
+                    }
+                }
                 Screen.PLAYER -> {
                     Text("Now playing", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
@@ -389,7 +491,7 @@ private fun MusicApp(
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(selectedFolder?.name.orEmpty(), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } } }) {
+                            IconButton(enabled = !actions.busy, onClick = { selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } } }) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh folder")
                             }
                         }
@@ -425,10 +527,10 @@ private fun MusicApp(
                                 Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track", modifier = Modifier.size(32.dp))
                             }
                             FilledIconButton(onClick = {
-                                controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                                controller?.let { if (it.playWhenReady) it.pause() else it.play() }
                             }, modifier = Modifier.size(62.dp), enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(if (playerInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playerInfo.isPlaying) "Pause" else "Play", modifier = Modifier.size(36.dp))
+                                Icon(if (playerInfo.playWhenReady) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playerInfo.playWhenReady) "Pause" else "Play", modifier = Modifier.size(36.dp))
                             }
                             IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
                                 Icon(Icons.Default.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
@@ -458,21 +560,27 @@ private fun MusicApp(
                         } else if (noPlayableTracks) {
                             EmptyMessage("No playable songs remain", "Refresh this folder after fixing or replacing the files.")
                         }
-                        if (!noPlayableTracks) {
                         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            itemsIndexed(tracks, key = { _, track -> track.uri.toString() }) { index, track ->
-                                val selected = index == playerInfo.index
+                            items(tracks, key = { it.uri.toString() }) { track ->
+                                val selected = documentIdentity(track.uri) == playerInfo.currentId
                                 ListItem(
                                     headlineContent = { Text(track.filename, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
                                     leadingContent = { Icon(if (selected && playerInfo.isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote, contentDescription = null,
                                         tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    modifier = Modifier.clickable {
-                                        controller?.seekTo(index, 0L)
-                                        controller?.play()
+                                    trailingContent = {
+                                        selectedFolder?.let { TrackActionsMenu(track, it, actions, trackLocked(track)) }
+                                    },
+                                    modifier = Modifier.clickable(enabled = !actions.busy) {
+                                        controller?.let { active ->
+                                            val index = (0 until active.mediaItemCount).firstOrNull {
+                                                active.getMediaItemAt(it).mediaId == track.uri.toString()
+                                            } ?: return@let
+                                            active.seekTo(index, 0L)
+                                            active.play()
+                                        }
                                     }
                                 )
                             }
-                        }
                         }
                     }
                 }

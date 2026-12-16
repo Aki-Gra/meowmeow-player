@@ -17,6 +17,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionResult
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /** MediaSessionService owns playback, so music keeps playing in the background. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -28,6 +33,65 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private val failedTracks = mutableSetOf<String>()
     private var recoveringFromError = false
+    private var fileActionTrack: String? = null
+
+    private fun currentTrackIdentity() =
+        player.currentMediaItem?.mediaId?.let { documentIdentity(Uri.parse(it)) }
+
+    /** Called on the playback looper, including when the folder picker has returned. */
+    internal fun beginTrackAction(track: Uri): Boolean {
+        val id = documentIdentity(track)
+        if (fileActionTrack != null || !canManageTrack(id, currentTrackIdentity(), player.playWhenReady)) {
+            return false
+        }
+        fileActionTrack = id
+        return true
+    }
+
+    internal fun endTrackAction() {
+        fileActionTrack = null
+    }
+
+    /** Remove just the affected item so the decoder cannot open it while the provider deletes it. */
+    internal suspend fun removeTrackFile(track: Uri, delete: () -> Boolean): Boolean =
+        withContext(NonCancellable) {
+            if (active !== this@PlaybackService) return@withContext false
+            val id = documentIdentity(track)
+            if (fileActionTrack != id ||
+                !canManageTrack(id, currentTrackIdentity(), player.playWhenReady)
+            ) return@withContext false
+
+            val index = (0 until player.mediaItemCount).firstOrNull {
+                documentIdentity(Uri.parse(player.getMediaItemAt(it).mediaId)) == id
+            }
+            val item = index?.let { player.getMediaItemAt(it) }
+            val wasCurrent = index != null && index == player.currentMediaItemIndex
+            val position = player.currentPosition
+            if (index != null) {
+                player.removeMediaItem(index)
+                if (wasCurrent && player.mediaItemCount > 0 && index >= player.mediaItemCount) {
+                    player.seekTo(0, 0L)
+                }
+            }
+            val replacement = currentTrackIdentity()
+            var deleted = false
+            try {
+                deleted = withContext(Dispatchers.IO) { delete() }
+                return@withContext deleted
+            } finally {
+                if (active === this@PlaybackService && !deleted && item != null && index != null) {
+                    val restoreIndex = index.coerceAtMost(player.mediaItemCount)
+                    val restoreSelection = wasCurrent && !player.playWhenReady &&
+                        currentTrackIdentity() == replacement
+                    player.addMediaItem(restoreIndex, item)
+                    if (restoreSelection) player.seekTo(restoreIndex, position)
+                }
+                if (active === this@PlaybackService && deleted && player.mediaItemCount == 0) {
+                    FolderStore.clearPlayback(this@PlaybackService)
+                }
+            }
+        }
+
 
     var noPlayableTracks by mutableStateOf(false)
         private set
@@ -118,6 +182,16 @@ class PlaybackService : MediaSessionService() {
         )
         session = MediaSession.Builder(this, player)
             .setSessionActivity(pendingIntent)
+            .setCallback(object : MediaSession.Callback {
+                override fun onPlayerCommandRequest(
+                    session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int
+                ): Int {
+                    if (playerCommand == Player.COMMAND_PLAY_PAUSE && !player.playWhenReady &&
+                        fileActionTrack != null && fileActionTrack == currentTrackIdentity()
+                    ) return SessionResult.RESULT_ERROR_INVALID_STATE
+                    return SessionResult.RESULT_SUCCESS
+                }
+            })
             .build()
         active = this
     }

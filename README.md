@@ -5,7 +5,8 @@ A small, offline, folder-based Android music player. Select a folder and play MP
 ## Features
 
 - Android folder picker, with **only files directly inside the selected folder** (no subfolders).
-- Multiple saved favourite folders. Music is read in place, not copied or modified.
+- Multiple saved favourite folders. Browse tracks without switching the current playlist.
+- Copy, move or delete one track from the player or folder browser. Pause the current track first to unlock its actions. Folder write access is optional and requested only for file operations.
 - Play/pause, next/previous, seek, shuffle, repeat off/all/one and alphabetical filename sorting.
 - System light/dark theme; no album-art or artist metadata display.
 - Equaliser with Flat, Bass, Rock, Pop and Classical presets, plus adjustable bands on supported devices.
@@ -39,7 +40,7 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 - `EqualizerEngine.kt`: Android audio-session equaliser and persisted presets.
 - `PlaybackDecisions.kt`: testable selection/recovery rules; `PlaybackDecisionsTest.kt` contains JVM unit tests.
 
-Music files stay on the device, with no internet permission. Folder access uses the system picker and Android's persisted read permissions. If a saved permission expires, the app asks for the folder to be selected again. The media session accepts trusted controllers (the app itself and Android's authorised media controllers); some unrelated third-party remote apps may be unable to connect.
+Music files stay on the device, with no internet permission. Playback uses read permissions granted through the system picker. Copy/move use Android’s folder picker for their destination; move/delete ask for write access to the source folder. If a saved permission expires, the app asks for the folder to be selected again. The media session accepts trusted controllers (the app itself and Android's authorised media controllers); some unrelated third-party remote apps may be unable to connect.
 
 ## Status, releases and signing
 
