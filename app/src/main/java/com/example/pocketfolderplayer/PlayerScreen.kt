@@ -144,10 +144,17 @@ internal fun PlayerScreen(
                             }
                         }
                         if (isCurrent && playback.isPlaying) {
-                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary)
+                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            TrackActionsMenu(track, folder, actions, trackLocked(track))
                         }
-                        TrackActionsMenu(track, folder, actions, trackLocked(track))
                     }
                     if (!isCurrent) HorizontalDivider(
                         modifier = Modifier.padding(start = 48.dp, end = 48.dp),
