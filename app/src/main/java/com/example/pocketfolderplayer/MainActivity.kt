@@ -476,6 +476,9 @@ private fun MusicApp(
                         }
                     }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (loading || (controller == null && !controllerError)) {
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (folders.isEmpty()) {
                         EmptyMessage("No music folders saved yet", "Tap Add and choose a folder containing MP3 or MP4 files.")
                     } else {
