@@ -19,6 +19,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Phone QA can run alongside the permanently signed beta.
+            applicationIdSuffix = ".qa"
+        }
         release {
             isMinifyEnabled = false
         }

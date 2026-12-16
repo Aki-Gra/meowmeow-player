@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Music is never copied, imported or modified. The URI grant is read-only. */
+/** Read permission is sufficient for playback; write access requires explicit opt-in. */
 data class SavedFolder(val uri: String, val name: String)
 data class AudioTrack(val uri: Uri, val filename: String)
 
@@ -45,7 +45,12 @@ object FolderStore {
         if (selected(context) == uri) {
             prefs(context).edit().remove(KEY_FOLDER).remove(KEY_TRACK).remove(KEY_POSITION).remove(KEY_TRACK_INDEX).apply()
         }
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val tree = Uri.parse(uri)
+        context.contentResolver.persistedUriPermissions.firstOrNull { it.uri == tree }?.let { permission ->
+            val flags = (if (permission.isReadPermission) android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (permission.isWritePermission) android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            if (flags != 0) runCatching { context.contentResolver.releasePersistableUriPermission(tree, flags) }
+        }
     }
 
     private fun writeFolders(context: Context, folders: List<SavedFolder>) {

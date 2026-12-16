@@ -6,14 +6,15 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -34,6 +35,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.pocketfolderplayer.diagnostics.PlayerSettingsScreen
+import com.example.pocketfolderplayer.diagnostics.PlayerOperation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -53,7 +57,8 @@ class MainActivity : ComponentActivity() {
         val future = try {
             val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
             MediaController.Builder(this, token).buildAsync()
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            playerErrorLog.record(PlayerOperation.CONNECT, failure)
             connectionError = true
             return
         }
@@ -64,7 +69,8 @@ class MainActivity : ComponentActivity() {
                 try {
                     controller = future.get()
                     connectionError = false
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
+                    playerErrorLog.record(PlayerOperation.CONNECT, failure)
                     connectionError = true
                 }
             }
@@ -80,7 +86,8 @@ class MainActivity : ComponentActivity() {
             val folder = SavedFolder(uri.toString(), name)
             FolderStore.add(this, folder)
             pickedFolder = folder
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            playerErrorLog.record(PlayerOperation.PICK_FOLDER, failure)
             Toast.makeText(this, "Couldn't open that folder. Choose another one.", Toast.LENGTH_LONG).show()
         }
     }
@@ -88,10 +95,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         connectController()
+        val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
+        val storedTheme = PlayerThemeChoice.fromKey(appearance.getString("theme", null))
         setContent {
-            val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+            var selectedTheme by remember { mutableStateOf(storedTheme) }
+            PlayerTheme(selectedTheme) {
                 MusicApp(
+                    selectedTheme = selectedTheme,
+                    onSelectTheme = {
+                        selectedTheme = it
+                        appearance.edit().putString("theme", it.key).apply()
+                    },
                     controller = controller,
                     controllerError = connectionError,
                     onRetryController = { connectController() },
@@ -111,15 +125,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { FOLDERS, PLAYER, EQUALISER }
-private data class PlaybackSnapshot(
+private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER, SETTINGS }
+internal data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
     val index: Int = -1,
     val position: Long = 0,
     val duration: Long = 0,
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_ALL,
-    val filename: String = ""
+    val filename: String = "",
+    val currentId: String? = null,
+    val playWhenReady: Boolean = false
 )
 
 private fun snapshot(controller: MediaController): PlaybackSnapshot {
@@ -131,11 +147,13 @@ private fun snapshot(controller: MediaController): PlaybackSnapshot {
         duration = duration,
         shuffle = controller.shuffleModeEnabled,
         repeat = controller.repeatMode,
-        filename = controller.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty()
+        filename = controller.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+        currentId = controller.currentMediaItem?.mediaId?.let { documentIdentity(Uri.parse(it)) },
+        playWhenReady = controller.playWhenReady
     )
 }
 
-private fun formatTime(milliseconds: Long): String {
+internal fun formatTime(milliseconds: Long): String {
     val seconds = (milliseconds.coerceAtLeast(0L) / 1000L)
     return if (seconds >= 3600L) {
         String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
@@ -144,8 +162,17 @@ private fun formatTime(milliseconds: Long): String {
     }
 }
 
+private fun AudioTrack.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(uri.toString())
+    .setUri(uri)
+    .setMimeType(if (filename.endsWith(".mp3", true)) "audio/mpeg" else "audio/mp4")
+    .setMediaMetadata(MediaMetadata.Builder().setTitle(filename).build())
+    .build()
+
 @Composable
 private fun MusicApp(
+    selectedTheme: PlayerThemeChoice,
+    onSelectTheme: (PlayerThemeChoice) -> Unit,
     controller: MediaController?,
     controllerError: Boolean,
     onRetryController: () -> Unit,
@@ -163,6 +190,72 @@ private fun MusicApp(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var loadCounter by remember { mutableIntStateOf(0) }
+    var libraryFolder by remember { mutableStateOf<SavedFolder?>(null) }
+    var libraryTracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+    var libraryLoading by remember { mutableStateOf(false) }
+    var libraryError by remember { mutableStateOf(false) }
+    var libraryRevision by remember { mutableIntStateOf(0) }
+    var actionNotice by remember { mutableStateOf<String?>(null) }
+
+    val actions = trackActionUi(onChanged = { request, target ->
+        if (request.action != TrackAction.COPY) {
+            val id = documentIdentity(request.track.uri)
+            tracks = tracks.filterNot { documentIdentity(it.uri) == id }
+            libraryTracks = libraryTracks.filterNot { documentIdentity(it.uri) == id }
+        }
+        libraryRevision++
+        val playingFolder = selectedFolder
+        val playingController = controller
+        if (target != null && playingFolder != null && playingFolder.uri == target.toString() && playingController != null) {
+            scope.launch {
+                val requestNumber = loadCounter
+                val items = try {
+                    FolderScanner.scan(context, playingFolder)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    context.playerErrorLog.record(PlayerOperation.READ_FOLDER, failure)
+                    return@launch
+                }
+                if (requestNumber != loadCounter || selectedFolder?.uri != playingFolder.uri) return@launch
+                // Insert only new items. Replacing the whole timeline would interrupt playback.
+                val wasEmpty = playingController.mediaItemCount == 0
+                val existing = (0 until playingController.mediaItemCount).mapTo(hashSetOf()) {
+                    playingController.getMediaItemAt(it).mediaId
+                }
+                items.forEachIndexed { index, item ->
+                    if (existing.add(item.uri.toString())) {
+                        playingController.addMediaItem(index.coerceAtMost(playingController.mediaItemCount), item.toMediaItem())
+                    }
+                }
+                if (wasEmpty && playingController.mediaItemCount > 0) {
+                    playingController.pause()
+                    playingController.prepare()
+                }
+                tracks = items.filter { it.uri.toString() in existing }
+            }
+        }
+    }, onNotice = { actionNotice = it })
+
+    fun trackLocked(track: AudioTrack): Boolean = controller == null ||
+        !canManageTrack(documentIdentity(track.uri), playerInfo.currentId, playerInfo.playWhenReady)
+
+    LaunchedEffect(libraryFolder, libraryRevision) {
+        val folder = libraryFolder ?: return@LaunchedEffect
+        libraryLoading = true
+        libraryError = false
+        libraryTracks = emptyList()
+        try {
+            libraryTracks = FolderScanner.scan(context, folder)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            context.playerErrorLog.record(PlayerOperation.READ_FOLDER, failure)
+            libraryError = true
+        } finally {
+            libraryLoading = false
+        }
+    }
 
     suspend fun openFolder(folder: SavedFolder, autoPlay: Boolean, restore: Boolean, refresh: Boolean = false) {
         if (controller == null) return
@@ -173,6 +266,8 @@ private fun MusicApp(
         if (request != loadCounter) return
         loading = false
         val items = result.getOrElse {
+            if (it is CancellationException) throw it
+            context.playerErrorLog.record(PlayerOperation.READ_FOLDER, it)
             error = "Can't read ${folder.name}. Re-select it to restore access."
             return
         }
@@ -188,14 +283,7 @@ private fun MusicApp(
                 FolderStore.clearPlayback(context)
                 error = "No MP3 or MP4 files in this folder. Subfolders aren't scanned."
             } else {
-                val mediaItems = items.map { track ->
-                    MediaItem.Builder()
-                        .setMediaId(track.uri.toString())
-                        .setUri(track.uri)
-                        .setMimeType(if (track.filename.endsWith(".mp3", true)) "audio/mpeg" else "audio/mp4")
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.filename).build())
-                        .build()
-                }
+                val mediaItems = items.map { it.toMediaItem() }
                 val savedId = if (restore) FolderStore.savedTrack(context) else null
                 val oldId = if (refresh) controller.currentMediaItem?.mediaId else null
                 val chosenId = savedId ?: oldId
@@ -276,30 +364,55 @@ private fun MusicApp(
         }
     }
 
+    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS || screen == Screen.SETTINGS) {
+        screen = Screen.FOLDERS
+    }
+    val playlistScroll = rememberLazyListState()
+    LaunchedEffect(selectedFolder?.uri) {
+        if (selectedFolder != null) playlistScroll.scrollToItem(0)
+    }
+    val playerControlsScrolledAway by remember {
+        derivedStateOf {
+            playlistScroll.firstVisibleItemIndex > 0 &&
+                playlistScroll.layoutInfo.visibleItemsInfo.none { it.key == "player-controls" }
+        }
+    }
     val equalizer = if (controller != null) PlaybackService.active?.equalizer else null
     val noPlayableTracks = if (controller != null) PlaybackService.active?.noPlayableTracks == true else false
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         bottomBar = {
             Column {
-                if (screen != Screen.PLAYER && controller != null && playerInfo.filename.isNotBlank()) {
-                    Surface(tonalElevation = 2.dp) {
+                if ((screen != Screen.PLAYER || playerControlsScrolledAway) &&
+                    controller != null && playerInfo.filename.isNotBlank()
+                ) {
+                    Surface(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { screen = Screen.PLAYER }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open playback controls") {
+                                screen = Screen.PLAYER
+                                scope.launch { playlistScroll.scrollToItem(0) }
+                            }.padding(start = 14.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null)
-                            Text(playerInfo.filename, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { if (playerInfo.isPlaying) controller.pause() else controller.play() }) {
-                                Icon(if (playerInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playerInfo.isPlaying) "Pause" else "Play")
+                            Text(playerInfo.filename, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            IconButton(onClick = { if (playerInfo.playWhenReady) controller.pause() else controller.play() }) {
+                                Icon(if (playerInfo.playWhenReady) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playerInfo.playWhenReady) "Pause" else "Play")
                             }
                         }
                     }
                 }
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                     NavigationBarItem(
-                        selected = screen == Screen.FOLDERS, onClick = { screen = Screen.FOLDERS },
+                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS,
+                        onClick = { screen = Screen.FOLDERS },
                         icon = { Icon(Icons.Default.Folder, contentDescription = null) }, label = { Text("Folders") }
                     )
                     NavigationBarItem(
@@ -308,14 +421,18 @@ private fun MusicApp(
                     )
                     NavigationBarItem(
                         selected = screen == Screen.EQUALISER, onClick = { screen = Screen.EQUALISER },
-                        icon = { Icon(Icons.Default.Tune, contentDescription = null) }, label = { Text("Equaliser") }
+                        icon = { Icon(Icons.Default.Tune, contentDescription = "Equaliser") }, label = { Text("EQ") }
+                    )
+                    NavigationBarItem(
+                        selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") }
                     )
                 }
             }
         }
     ) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxSize().padding(insets).padding(horizontal = 14.dp)) {
+            Spacer(Modifier.height(8.dp))
             if (error != null) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -325,17 +442,28 @@ private fun MusicApp(
                 }
                 Spacer(Modifier.height(8.dp))
             }
+            actionNotice?.let { message ->
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { actionNotice = null }) { Text("Dismiss") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (actions.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             when (screen) {
                 Screen.FOLDERS -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("My folders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                        Button(onClick = onPickFolder, enabled = controller != null) {
+                        Text("My folders", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Button(onClick = onPickFolder, enabled = controller != null && !actions.busy) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
                             Text("Add")
                         }
                     }
-                    Text("One folder, one playlist. Only MP3 and MP4 files directly inside each folder.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Play music by folder or browse tracks without switching playback.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(18.dp))
                     if (controller == null) {
                         if (controllerError) {
@@ -348,20 +476,43 @@ private fun MusicApp(
                         }
                     }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (loading || (controller == null && !controllerError)) {
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (folders.isEmpty()) {
                         EmptyMessage("No music folders saved yet", "Tap Add and choose a folder containing MP3 or MP4 files.")
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(folders, key = { it.uri }) { folder ->
-                                ElevatedCard(onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } }) {
-                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(12.dp))
+                                OutlinedCard(
+                                    onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } },
+                                    enabled = !actions.busy,
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Icon(Icons.Default.Folder, contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(8.dp))
+                                        }
+                                        Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(folder.name, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                            Text(folder.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             if (folder.uri == selectedFolder?.uri) Text("Current playlist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         }
                                         IconButton(onClick = {
+                                            libraryTracks = emptyList()
+                                            libraryFolder = folder
+                                            libraryRevision++
+                                            screen = Screen.LIBRARY_TRACKS
+                                        }) {
+                                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Browse tracks in ${folder.name}")
+                                        }
+                                        IconButton(enabled = !actions.busy, onClick = {
                                             FolderStore.remove(context, folder.uri)
                                             folders = FolderStore.all(context)
                                             if (folder.uri == selectedFolder?.uri) {
@@ -380,104 +531,45 @@ private fun MusicApp(
                         }
                     }
                 }
-                Screen.PLAYER -> {
-                    Text("Now playing", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    if (selectedFolder == null) {
-                        EmptyMessage("No folder selected", "Select a saved folder to start your playlist.")
-                        Button(onClick = { screen = Screen.FOLDERS }) { Text("Choose folder") }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(selectedFolder?.name.orEmpty(), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } } }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh folder")
-                            }
-                        }
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(18.dp))
-                        Text(playerInfo.filename.ifEmpty { "No track selected" }, style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(12.dp))
-                        var scrubMs by remember { mutableFloatStateOf(0f) }
-                        var scrubbing by remember { mutableStateOf(false) }
-                        val maxPosition = playerInfo.duration.coerceAtLeast(1L).toFloat()
-                        Slider(
-                            value = if (scrubbing) scrubMs.coerceIn(0f, maxPosition) else playerInfo.position.toFloat().coerceIn(0f, maxPosition),
-                            onValueChange = { scrubMs = it; scrubbing = true },
-                            onValueChangeFinished = {
-                                controller?.seekTo(scrubMs.toLong())
-                                scrubbing = false
-                            },
-                            valueRange = 0f..maxPosition,
-                            enabled = controller != null && playerInfo.duration > 0 && !noPlayableTracks
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatTime(if (scrubbing) scrubMs.toLong() else playerInfo.position), style = MaterialTheme.typography.labelMedium)
-                            Text(formatTime(playerInfo.duration), style = MaterialTheme.typography.labelMedium)
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                            IconButton(onClick = { controller?.shuffleModeEnabled = !playerInfo.shuffle }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (playerInfo.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = {
-                                controller?.let { if (it.currentPosition > 3_000L) it.seekTo(0L) else it.seekToPreviousMediaItem() }
-                            }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track", modifier = Modifier.size(32.dp))
-                            }
-                            FilledIconButton(onClick = {
-                                controller?.let { if (it.isPlaying) it.pause() else it.play() }
-                            }, modifier = Modifier.size(62.dp), enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(if (playerInfo.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playerInfo.isPlaying) "Pause" else "Play", modifier = Modifier.size(36.dp))
-                            }
-                            IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
-                            }
-                            IconButton(onClick = {
-                                controller?.repeatMode = when (playerInfo.repeat) {
-                                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                                    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
-                                    else -> Player.REPEAT_MODE_ALL
-                                }
-                            }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(if (playerInfo.repeat == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                    contentDescription = when (playerInfo.repeat) {
-                                        Player.REPEAT_MODE_ONE -> "Repeat one"
-                                        Player.REPEAT_MODE_ALL -> "Repeat all"
-                                        else -> "Repeat off"
-                                    }, tint = if (playerInfo.repeat == Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(12.dp))
-                        Text("Playlist (${tracks.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        if (tracks.isEmpty()) {
-                            Text("No supported music files found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else if (noPlayableTracks) {
-                            EmptyMessage("No playable songs remain", "Refresh this folder after fixing or replacing the files.")
-                        }
-                        if (!noPlayableTracks) {
-                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            itemsIndexed(tracks, key = { _, track -> track.uri.toString() }) { index, track ->
-                                val selected = index == playerInfo.index
+                Screen.LIBRARY_TRACKS -> {
+                    val folder = libraryFolder
+                    TextButton(onClick = { screen = Screen.FOLDERS }) { Text("Back to folders") }
+                    Text(folder?.name.orEmpty(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    if (libraryLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (libraryError) Text("Can’t read this folder. Re-select it to restore access.")
+                    if (!libraryLoading && !libraryError && libraryTracks.isEmpty()) {
+                        EmptyMessage("No supported music files", "Only MP3 and MP4 files directly in this folder are shown.")
+                    }
+                    if (folder != null) {
+                        LazyColumn(modifier = Modifier.weight(1f)) {
+                            items(libraryTracks, key = { it.uri.toString() }) { track ->
                                 ListItem(
-                                    headlineContent = { Text(track.filename, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
-                                    leadingContent = { Icon(if (selected && playerInfo.isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote, contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    modifier = Modifier.clickable {
-                                        controller?.seekTo(index, 0L)
-                                        controller?.play()
-                                    }
+                                    headlineContent = { Text(track.filename, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingContent = { Icon(Icons.Default.MusicNote, contentDescription = null) },
+                                    trailingContent = { TrackActionsMenu(track, folder, actions, trackLocked(track)) }
                                 )
                             }
                         }
-                        }
                     }
                 }
+                Screen.PLAYER -> PlayerScreen(
+                    listState = playlistScroll,
+                    folder = selectedFolder,
+                    tracks = tracks,
+                    playback = playerInfo,
+                    controller = controller,
+                    actions = actions,
+                    trackLocked = ::trackLocked,
+                    loading = loading,
+                    noPlayableTracks = noPlayableTracks,
+                    onRefresh = {
+                        selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } }
+                    },
+                    onChooseFolder = { screen = Screen.FOLDERS }
+                )
+                Screen.SETTINGS -> PlayerSettingsScreen(context.playerErrorLog, selectedTheme, onSelectTheme)
                 Screen.EQUALISER -> {
-                    Text("Equaliser", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Equaliser", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Text("Adjust the sound for this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(16.dp))
@@ -525,7 +617,7 @@ private fun MusicApp(
 }
 
 @Composable
-private fun EmptyMessage(title: String, detail: String) {
+internal fun EmptyMessage(title: String, detail: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
