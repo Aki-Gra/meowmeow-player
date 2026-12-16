@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -339,6 +340,7 @@ private fun MusicApp(
         }
     }
 
+    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS) { screen = Screen.FOLDERS }
     val equalizer = if (controller != null) PlaybackService.active?.equalizer else null
     val noPlayableTracks = if (controller != null) PlaybackService.active?.noPlayableTracks == true else false
     Scaffold(

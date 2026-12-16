@@ -28,7 +28,7 @@ The project uses **Kotlin 2.2.20**, **Jetpack Compose**, **Media3**, **Android G
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. It installs as **MeowMeow Music Player (QA)** alongside the signed beta; it doesn’t replace it.
 
 > This repository does not currently include the Gradle wrapper. The CI workflow installs Gradle 8.13 explicitly.
 
