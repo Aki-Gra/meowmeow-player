@@ -1,11 +1,13 @@
 package com.example.pocketfolderplayer
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -47,12 +49,31 @@ internal fun PlayerScreen(
                 Button(onClick = onChooseFolder) { Text("Choose folder") }
             }
         } else {
+            item(key = "player-header") {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Player", style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold)
+                        Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedIconButton(
+                        onClick = onRefresh,
+                        enabled = !actions.busy && !loading,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh folder")
+                    }
+                }
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 6.dp))
+            }
             item(key = "player-controls") {
-                NowPlayingCard(
-                    folder.name, playback, controller,
-                    enabled = controller != null && tracks.isNotEmpty() && !noPlayableTracks,
-                    canRefresh = !actions.busy && !loading, loading = loading, onRefresh = onRefresh
-                )
+                NowPlayingCard(playback, controller,
+                    enabled = controller != null && tracks.isNotEmpty() && !noPlayableTracks)
             }
             item(key = "playlist-heading") {
                 Row(
@@ -80,40 +101,59 @@ internal fun PlayerScreen(
                     )
                 }
             }
-            items(tracks, key = { it.uri.toString() }, contentType = { "track" }) { track ->
+            itemsIndexed(tracks, key = { _, track -> track.uri.toString() }, contentType = { _, _ -> "track" }) { index, track ->
                 val isCurrent = documentIdentity(track.uri) == playback.currentId
                 val shape = RoundedCornerShape(14.dp)
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            track.filename, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    },
-                    leadingContent = {
-                        Icon(
-                            if (isCurrent && playback.isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    trailingContent = { TrackActionsMenu(track, folder, actions, trackLocked(track)) },
-                    colors = ListItemDefaults.colors(
-                        containerColor = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.surface
-                    ),
-                    modifier = Modifier.clip(shape)
-                        .semantics { selected = isCurrent }
-                        .clickable(enabled = !actions.busy && controller != null) {
-                            controller?.let { active ->
-                                val index = (0 until active.mediaItemCount).firstOrNull {
-                                    active.getMediaItemAt(it).mediaId == track.uri.toString()
-                                } ?: return@let
-                                active.seekTo(index, 0L)
-                                active.play()
+                val style = if (isCurrent) Modifier
+                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                else Modifier
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(shape).then(style)
+                            .semantics { selected = isCurrent }
+                            .clickable(enabled = !actions.busy && controller != null) {
+                                controller?.let { active ->
+                                    val queueIndex = (0 until active.mediaItemCount).firstOrNull {
+                                        active.getMediaItemAt(it).mediaId == track.uri.toString()
+                                    } ?: return@let
+                                    active.seekTo(queueIndex, 0L)
+                                    active.play()
+                                }
+                            }
+                            .heightIn(min = 52.dp).padding(start = 12.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text((index + 1).toString().padStart(2, '0'),
+                            modifier = Modifier.widthIn(min = 28.dp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                            Text(track.filename, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal)
+                            if (isCurrent) {
+                                Text(when {
+                                    playback.isPlaying -> "Now playing"
+                                    playback.playWhenReady -> "Loading"
+                                    else -> "Paused"
+                                }, style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary)
                             }
                         }
-                )
+                        if (isCurrent && playback.isPlaying) {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                        TrackActionsMenu(track, folder, actions, trackLocked(track))
+                    }
+                    if (!isCurrent) HorizontalDivider(
+                        modifier = Modifier.padding(start = 48.dp, end = 48.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
             }
         }
     }
@@ -121,13 +161,9 @@ internal fun PlayerScreen(
 
 @Composable
 private fun NowPlayingCard(
-    folderName: String,
     playback: PlaybackSnapshot,
     controller: MediaController?,
-    enabled: Boolean,
-    canRefresh: Boolean,
-    loading: Boolean,
-    onRefresh: () -> Unit
+    enabled: Boolean
 ) {
     var scrubMs by remember(playback.currentId) { mutableFloatStateOf(0f) }
     var scrubbing by remember(playback.currentId) { mutableStateOf(false) }
@@ -140,28 +176,10 @@ private fun NowPlayingCard(
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ) {
-                    Icon(Icons.Default.Pets, contentDescription = null, modifier = Modifier.padding(8.dp).size(18.dp))
-                }
-                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                    Text("Now playing", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text(folderName, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(enabled = canRefresh, onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh folder")
-                }
-            }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text("Now playing", style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(4.dp))
             Text(
                 playback.filename.ifEmpty { "No track selected" },
                 modifier = Modifier.fillMaxWidth(),

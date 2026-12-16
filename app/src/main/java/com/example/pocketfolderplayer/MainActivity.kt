@@ -371,7 +371,12 @@ private fun MusicApp(
     LaunchedEffect(selectedFolder?.uri) {
         if (selectedFolder != null) playlistScroll.scrollToItem(0)
     }
-    val playerControlsScrolledAway by remember { derivedStateOf { playlistScroll.firstVisibleItemIndex > 0 } }
+    val playerControlsScrolledAway by remember {
+        derivedStateOf {
+            playlistScroll.firstVisibleItemIndex > 0 &&
+                playlistScroll.layoutInfo.visibleItemsInfo.none { it.key == "player-controls" }
+        }
+    }
     val equalizer = if (controller != null) PlaybackService.active?.equalizer else null
     val noPlayableTracks = if (controller != null) PlaybackService.active?.noPlayableTracks == true else false
     Scaffold(
