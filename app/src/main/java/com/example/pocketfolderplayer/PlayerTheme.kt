@@ -5,48 +5,70 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
-// A warm, mostly neutral palette; amber is reserved for playback and selection.
-private val LightPlayerColors = lightColorScheme(
-    primary = Color(0xFF874508), onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFFFDDBD), onPrimaryContainer = Color(0xFF3A1900),
-    inversePrimary = Color(0xFFFFB970),
-    secondary = Color(0xFF705945), onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF4E7DA), onSecondaryContainer = Color(0xFF33261B),
-    tertiary = Color(0xFF53634A), onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD7E8CA), onTertiaryContainer = Color(0xFF1B2917),
-    background = Color(0xFFFFFAF5), onBackground = Color(0xFF211A16),
-    surfaceTint = Color(0xFF874508), surface = Color(0xFFFFFAF5), onSurface = Color(0xFF211A16),
-    surfaceVariant = Color(0xFFF0E3D8), onSurfaceVariant = Color(0xFF53463C),
-    surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFFAF2EA),
-    surfaceContainer = Color(0xFFF5EDE5), surfaceContainerHigh = Color(0xFFEFE7DE),
-    surfaceContainerHighest = Color(0xFFEAE1D9), surfaceDim = Color(0xFFE5D8CC),
-    surfaceBright = Color(0xFFFFFAF5),
-    inverseSurface = Color(0xFF382E28), inverseOnSurface = Color(0xFFFBEFE5),
-    outline = Color(0xFF827468), outlineVariant = Color(0xFFD5C5B8)
-)
+private data class Accent(val lightInk: Color, val darkTint: Color)
 
-private val DarkPlayerColors = darkColorScheme(
-    primary = Color(0xFFFFB970), onPrimary = Color(0xFF492500),
-    primaryContainer = Color(0xFF613912), onPrimaryContainer = Color(0xFFFFDDBD),
-    inversePrimary = Color(0xFF874508),
-    secondary = Color(0xFFDCC4AF), onSecondary = Color(0xFF392D22),
-    secondaryContainer = Color(0xFF49392D), onSecondaryContainer = Color(0xFFF9DFC8),
-    tertiary = Color(0xFFB8CCAC), onTertiary = Color(0xFF233321),
-    tertiaryContainer = Color(0xFF3A4B32), onTertiaryContainer = Color(0xFFD7E8CA),
-    background = Color(0xFF191411), onBackground = Color(0xFFF2E8DF),
-    surfaceTint = Color(0xFFFFB970), surface = Color(0xFF191411), onSurface = Color(0xFFF2E8DF),
-    surfaceVariant = Color(0xFF3C3128), onSurfaceVariant = Color(0xFFD6C6B9),
-    surfaceContainerLowest = Color(0xFF140F0C), surfaceContainerLow = Color(0xFF211A16),
-    surfaceContainer = Color(0xFF281F19), surfaceContainerHigh = Color(0xFF312720),
-    surfaceContainerHighest = Color(0xFF3C3128), surfaceDim = Color(0xFF191411),
-    surfaceBright = Color(0xFF44372E),
-    inverseSurface = Color(0xFFF2E8DF), inverseOnSurface = Color(0xFF382E28),
-    outline = Color(0xFFA99A8D), outlineVariant = Color(0xFF55473C)
-)
+private fun PlayerThemeChoice.accent(): Accent = when (this) {
+    PlayerThemeChoice.PURPLE -> Accent(Color(0xFF6246A3), Color(0xFFD5C1FF))
+    PlayerThemeChoice.PINK -> Accent(Color(0xFF99446A), Color(0xFFFFB8D5))
+    PlayerThemeChoice.FOREST -> Accent(Color(0xFF286446), Color(0xFF9DE2B9))
+    PlayerThemeChoice.COFFEE -> Accent(Color(0xFF805135), Color(0xFFEFC4A4))
+    PlayerThemeChoice.NAVY -> Accent(Color(0xFF315481), Color(0xFFABCBFB))
+}
+
+internal fun PlayerThemeChoice.swatch(dark: Boolean): Color =
+    accent().let { if (dark) it.darkTint else it.lightInk }
+
+private fun lightScheme(accent: Accent) = with(accent) {
+    fun wash(amount: Float) = lerp(Color.White, darkTint, amount)
+    lightColorScheme(
+        primary = lightInk, onPrimary = Color.White,
+        primaryContainer = wash(.62f), onPrimaryContainer = Color(0xFF201A28),
+        inversePrimary = darkTint,
+        secondary = lightInk, onSecondary = Color.White,
+        secondaryContainer = wash(.41f), onSecondaryContainer = Color(0xFF211C28),
+        tertiary = lightInk, onTertiary = Color.White,
+        tertiaryContainer = wash(.48f), onTertiaryContainer = Color(0xFF201A28),
+        background = wash(.12f), onBackground = Color(0xFF211E26),
+        surface = wash(.12f), onSurface = Color(0xFF211E26), surfaceTint = lightInk,
+        surfaceVariant = wash(.44f), onSurfaceVariant = Color(0xFF554D5D),
+        surfaceContainerLowest = Color.White, surfaceContainerLow = wash(.19f),
+        surfaceContainer = wash(.29f), surfaceContainerHigh = wash(.39f),
+        surfaceContainerHighest = wash(.48f), surfaceDim = wash(.55f), surfaceBright = wash(.10f),
+        inverseSurface = Color(0xFF332D3C), inverseOnSurface = Color(0xFFF7F0FC),
+        outline = Color(0xFF766E7D), outlineVariant = Color(0xFFCFC5D5)
+    )
+}
+
+private fun darkScheme(accent: Accent) = with(accent) {
+    fun shade(amount: Float) = lerp(Color(0xFF121017), lightInk, amount)
+    darkColorScheme(
+        primary = darkTint, onPrimary = Color(0xFF221A30),
+        primaryContainer = shade(.70f), onPrimaryContainer = Color(0xFFFFF6FF),
+        inversePrimary = lightInk,
+        secondary = darkTint, onSecondary = Color(0xFF221A30),
+        secondaryContainer = shade(.44f), onSecondaryContainer = Color(0xFFF6F0FC),
+        tertiary = darkTint, onTertiary = Color(0xFF221A30),
+        tertiaryContainer = shade(.55f), onTertiaryContainer = Color(0xFFF6F0FC),
+        background = shade(.08f), onBackground = Color(0xFFF1ECF6),
+        surface = shade(.08f), onSurface = Color(0xFFF1ECF6), surfaceTint = darkTint,
+        surfaceVariant = shade(.40f), onSurfaceVariant = Color(0xFFD0C8DA),
+        surfaceContainerLowest = Color(0xFF100E14), surfaceContainerLow = shade(.14f),
+        surfaceContainer = shade(.23f), surfaceContainerHigh = shade(.30f),
+        surfaceContainerHighest = shade(.40f), surfaceDim = shade(.04f), surfaceBright = shade(.47f),
+        inverseSurface = Color(0xFFF1ECF6), inverseOnSurface = Color(0xFF332D3C),
+        outline = Color(0xFFAA9EB5), outlineVariant = Color(0xFF5A5064)
+    )
+}
 
 @Composable
-internal fun PlayerTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkPlayerColors else LightPlayerColors, content = content)
+internal fun PlayerTheme(choice: PlayerThemeChoice, content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val colors = remember(choice, dark) {
+        if (dark) darkScheme(choice.accent()) else lightScheme(choice.accent())
+    }
+    MaterialTheme(colorScheme = colors, content = content)
 }

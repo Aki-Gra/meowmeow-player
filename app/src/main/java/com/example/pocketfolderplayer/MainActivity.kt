@@ -35,7 +35,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.pocketfolderplayer.diagnostics.PlayerDiagnosticsScreen
+import com.example.pocketfolderplayer.diagnostics.PlayerSettingsScreen
 import com.example.pocketfolderplayer.diagnostics.PlayerOperation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -95,9 +95,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         connectController()
+        val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
+        val storedTheme = PlayerThemeChoice.fromKey(appearance.getString("theme", null))
         setContent {
-            PlayerTheme {
+            var selectedTheme by remember { mutableStateOf(storedTheme) }
+            PlayerTheme(selectedTheme) {
                 MusicApp(
+                    selectedTheme = selectedTheme,
+                    onSelectTheme = {
+                        selectedTheme = it
+                        appearance.edit().putString("theme", it.key).apply()
+                    },
                     controller = controller,
                     controllerError = connectionError,
                     onRetryController = { connectController() },
@@ -117,7 +125,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER, DIAGNOSTICS }
+private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER, SETTINGS }
 internal data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
     val index: Int = -1,
@@ -163,6 +171,8 @@ private fun AudioTrack.toMediaItem(): MediaItem = MediaItem.Builder()
 
 @Composable
 private fun MusicApp(
+    selectedTheme: PlayerThemeChoice,
+    onSelectTheme: (PlayerThemeChoice) -> Unit,
     controller: MediaController?,
     controllerError: Boolean,
     onRetryController: () -> Unit,
@@ -354,7 +364,7 @@ private fun MusicApp(
         }
     }
 
-    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS || screen == Screen.DIAGNOSTICS) {
+    BackHandler(enabled = screen == Screen.LIBRARY_TRACKS || screen == Screen.SETTINGS) {
         screen = Screen.FOLDERS
     }
     val playlistScroll = rememberLazyListState()
@@ -396,8 +406,8 @@ private fun MusicApp(
                 }
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                     NavigationBarItem(
-                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS ||
-                            screen == Screen.DIAGNOSTICS, onClick = { screen = Screen.FOLDERS },
+                        selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS,
+                        onClick = { screen = Screen.FOLDERS },
                         icon = { Icon(Icons.Default.Folder, contentDescription = null) }, label = { Text("Folders") }
                     )
                     NavigationBarItem(
@@ -406,7 +416,11 @@ private fun MusicApp(
                     )
                     NavigationBarItem(
                         selected = screen == Screen.EQUALISER, onClick = { screen = Screen.EQUALISER },
-                        icon = { Icon(Icons.Default.Tune, contentDescription = null) }, label = { Text("Equaliser") }
+                        icon = { Icon(Icons.Default.Tune, contentDescription = "Equaliser") }, label = { Text("EQ") }
+                    )
+                    NavigationBarItem(
+                        selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") }
                     )
                 }
             }
@@ -437,9 +451,6 @@ private fun MusicApp(
                 Screen.FOLDERS -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("My folders", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        IconButton(onClick = { screen = Screen.DIAGNOSTICS }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Error logging")
-                        }
                         Button(onClick = onPickFolder, enabled = controller != null && !actions.busy) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
@@ -548,7 +559,7 @@ private fun MusicApp(
                     },
                     onChooseFolder = { screen = Screen.FOLDERS }
                 )
-                Screen.DIAGNOSTICS -> PlayerDiagnosticsScreen(context.playerErrorLog) { screen = Screen.FOLDERS }
+                Screen.SETTINGS -> PlayerSettingsScreen(context.playerErrorLog, selectedTheme, onSelectTheme)
                 Screen.EQUALISER -> {
                     Text("Equaliser", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))

@@ -16,9 +16,14 @@ A small, offline, folder-based Android music player. Select a folder and play MP
 
 Supported audio containers are `.mp3` and `.mp4`; playback depends on the codecs supported by the phone. MP4 video is not displayed.
 
+## Appearance
+
+Open **Settings → Colour theme** to choose Purple (default), Pink, Forest, Coffee, or Navy.
+The player remembers your choice and follows your phone’s light or dark mode.
+
 ## Local error logging
 
-Open **Folders → Error logging** to view, disable, clear, or manually export the last 100 entries.
+Open **Settings → Error logging** to view, disable, clear, or manually export the last 100 entries.
 The player stores timestamps and fixed operation/error codes only. It never stores filenames,
 paths, track contents, exception messages or stack traces in the log and never uploads it automatically.
 Use **Add test entry** to try the feature without triggering an error.

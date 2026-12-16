@@ -6,17 +6,21 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.pocketfolderplayer.PlayerThemeChoice
+import com.example.pocketfolderplayer.swatch
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,7 +32,9 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlayerDiagnosticsScreen(log: PlayerErrorLog, onBack: () -> Unit) {
+internal fun PlayerSettingsScreen(
+    log: PlayerErrorLog, choice: PlayerThemeChoice, onThemeChange: (PlayerThemeChoice) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val enabled by log.enabled.collectAsState()
@@ -36,7 +42,8 @@ internal fun PlayerDiagnosticsScreen(log: PlayerErrorLog, onBack: () -> Unit) {
     val report = remember(entries) { formatPlayerLog(entries) }
     var confirmClear by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingExport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val dark = isSystemInDarkTheme()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val content = pendingExport
         pendingExport = null
@@ -59,10 +66,34 @@ internal fun PlayerDiagnosticsScreen(log: PlayerErrorLog, onBack: () -> Unit) {
 
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to folders") }
-                Text("Error logging", style = MaterialTheme.typography.headlineMedium)
+            Text("Settings", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("Colour theme", style = MaterialTheme.typography.titleMedium)
+                    Text("Light or dark follows your phone.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PlayerThemeChoice.entries.forEach { theme ->
+                            FilterChip(
+                                selected = theme == choice,
+                                onClick = { onThemeChange(theme) },
+                                label = { Text(theme.title) },
+                                leadingIcon = {
+                                    Box(Modifier.size(12.dp).background(theme.swatch(dark), CircleShape))
+                                }
+                            )
+                        }
+                    }
+                }
             }
+        }
+        item {
+            Text("Error logging", style = MaterialTheme.typography.titleLarge)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Record errors on this device", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Switch(checked = enabled, onCheckedChange = log::setEnabled)
