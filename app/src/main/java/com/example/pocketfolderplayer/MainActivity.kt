@@ -10,11 +10,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -96,8 +96,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         connectController()
         setContent {
-            val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+            PlayerTheme {
                 MusicApp(
                     controller = controller,
                     controllerError = connectionError,
@@ -119,7 +118,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Screen { FOLDERS, LIBRARY_TRACKS, PLAYER, EQUALISER, DIAGNOSTICS }
-private data class PlaybackSnapshot(
+internal data class PlaybackSnapshot(
     val isPlaying: Boolean = false,
     val index: Int = -1,
     val position: Long = 0,
@@ -146,7 +145,7 @@ private fun snapshot(controller: MediaController): PlaybackSnapshot {
     )
 }
 
-private fun formatTime(milliseconds: Long): String {
+internal fun formatTime(milliseconds: Long): String {
     val seconds = (milliseconds.coerceAtLeast(0L) / 1000L)
     return if (seconds >= 3600L) {
         String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60)
@@ -358,20 +357,36 @@ private fun MusicApp(
     BackHandler(enabled = screen == Screen.LIBRARY_TRACKS || screen == Screen.DIAGNOSTICS) {
         screen = Screen.FOLDERS
     }
+    val playlistScroll = rememberLazyListState()
+    LaunchedEffect(selectedFolder?.uri) {
+        if (selectedFolder != null) playlistScroll.scrollToItem(0)
+    }
+    val playerControlsScrolledAway by remember { derivedStateOf { playlistScroll.firstVisibleItemIndex > 0 } }
     val equalizer = if (controller != null) PlaybackService.active?.equalizer else null
     val noPlayableTracks = if (controller != null) PlaybackService.active?.noPlayableTracks == true else false
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         bottomBar = {
             Column {
-                if (screen != Screen.PLAYER && controller != null && playerInfo.filename.isNotBlank()) {
-                    Surface(tonalElevation = 2.dp) {
+                if ((screen != Screen.PLAYER || playerControlsScrolledAway) &&
+                    controller != null && playerInfo.filename.isNotBlank()
+                ) {
+                    Surface(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { screen = Screen.PLAYER }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open playback controls") {
+                                screen = Screen.PLAYER
+                                scope.launch { playlistScroll.scrollToItem(0) }
+                            }.padding(start = 14.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null)
-                            Text(playerInfo.filename, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(playerInfo.filename, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             IconButton(onClick = { if (playerInfo.playWhenReady) controller.pause() else controller.play() }) {
                                 Icon(if (playerInfo.playWhenReady) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (playerInfo.playWhenReady) "Pause" else "Play")
@@ -379,7 +394,7 @@ private fun MusicApp(
                         }
                     }
                 }
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
                     NavigationBarItem(
                         selected = screen == Screen.FOLDERS || screen == Screen.LIBRARY_TRACKS ||
                             screen == Screen.DIAGNOSTICS, onClick = { screen = Screen.FOLDERS },
@@ -397,8 +412,8 @@ private fun MusicApp(
             }
         }
     ) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxSize().padding(insets).padding(horizontal = 14.dp)) {
+            Spacer(Modifier.height(8.dp))
             if (error != null) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -421,7 +436,7 @@ private fun MusicApp(
             when (screen) {
                 Screen.FOLDERS -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("My folders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        Text("My folders", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                         IconButton(onClick = { screen = Screen.DIAGNOSTICS }) {
                             Icon(Icons.Default.Settings, contentDescription = "Error logging")
                         }
@@ -431,7 +446,8 @@ private fun MusicApp(
                             Text("Add")
                         }
                     }
-                    Text("One folder, one playlist. Only MP3 and MP4 files directly inside each folder.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Play music by folder or browse tracks without switching playback.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(18.dp))
                     if (controller == null) {
                         if (controllerError) {
@@ -449,12 +465,24 @@ private fun MusicApp(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(folders, key = { it.uri }) { folder ->
-                                ElevatedCard(onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } }, enabled = !actions.busy) {
-                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(12.dp))
+                                OutlinedCard(
+                                    onClick = { scope.launch { openFolder(folder, autoPlay = true, restore = false) } },
+                                    enabled = !actions.busy,
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Icon(Icons.Default.Folder, contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(8.dp))
+                                        }
+                                        Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(folder.name, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                            Text(folder.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             if (folder.uri == selectedFolder?.uri) Text("Current playlist", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         }
                                         IconButton(onClick = {
@@ -487,7 +515,7 @@ private fun MusicApp(
                 Screen.LIBRARY_TRACKS -> {
                     val folder = libraryFolder
                     TextButton(onClick = { screen = Screen.FOLDERS }) { Text("Back to folders") }
-                    Text(folder?.name.orEmpty(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(folder?.name.orEmpty(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     if (libraryLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (libraryError) Text("Can’t read this folder. Re-select it to restore access.")
                     if (!libraryLoading && !libraryError && libraryTracks.isEmpty()) {
@@ -505,111 +533,24 @@ private fun MusicApp(
                         }
                     }
                 }
-                Screen.PLAYER -> {
-                    Text("Now playing", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    if (selectedFolder == null) {
-                        EmptyMessage("No folder selected", "Select a saved folder to start your playlist.")
-                        Button(onClick = { screen = Screen.FOLDERS }) { Text("Choose folder") }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(selectedFolder?.name.orEmpty(), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(enabled = !actions.busy, onClick = { selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } } }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh folder")
-                            }
-                        }
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(18.dp))
-                        Text(playerInfo.filename.ifEmpty { "No track selected" }, style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(12.dp))
-                        var scrubMs by remember { mutableFloatStateOf(0f) }
-                        var scrubbing by remember { mutableStateOf(false) }
-                        val maxPosition = playerInfo.duration.coerceAtLeast(1L).toFloat()
-                        Slider(
-                            value = if (scrubbing) scrubMs.coerceIn(0f, maxPosition) else playerInfo.position.toFloat().coerceIn(0f, maxPosition),
-                            onValueChange = { scrubMs = it; scrubbing = true },
-                            onValueChangeFinished = {
-                                controller?.seekTo(scrubMs.toLong())
-                                scrubbing = false
-                            },
-                            valueRange = 0f..maxPosition,
-                            enabled = controller != null && playerInfo.duration > 0 && !noPlayableTracks
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatTime(if (scrubbing) scrubMs.toLong() else playerInfo.position), style = MaterialTheme.typography.labelMedium)
-                            Text(formatTime(playerInfo.duration), style = MaterialTheme.typography.labelMedium)
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                            IconButton(onClick = { controller?.shuffleModeEnabled = !playerInfo.shuffle }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (playerInfo.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = {
-                                controller?.let { if (it.currentPosition > 3_000L) it.seekTo(0L) else it.seekToPreviousMediaItem() }
-                            }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track", modifier = Modifier.size(32.dp))
-                            }
-                            FilledIconButton(onClick = {
-                                controller?.let { if (it.playWhenReady) it.pause() else it.play() }
-                            }, modifier = Modifier.size(62.dp), enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(if (playerInfo.playWhenReady) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playerInfo.playWhenReady) "Pause" else "Play", modifier = Modifier.size(36.dp))
-                            }
-                            IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
-                            }
-                            IconButton(onClick = {
-                                controller?.repeatMode = when (playerInfo.repeat) {
-                                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                                    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
-                                    else -> Player.REPEAT_MODE_ALL
-                                }
-                            }, enabled = tracks.isNotEmpty() && !noPlayableTracks) {
-                                Icon(if (playerInfo.repeat == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                    contentDescription = when (playerInfo.repeat) {
-                                        Player.REPEAT_MODE_ONE -> "Repeat one"
-                                        Player.REPEAT_MODE_ALL -> "Repeat all"
-                                        else -> "Repeat off"
-                                    }, tint = if (playerInfo.repeat == Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(12.dp))
-                        Text("Playlist (${tracks.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        if (tracks.isEmpty()) {
-                            Text("No supported music files found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else if (noPlayableTracks) {
-                            EmptyMessage("No playable songs remain", "Refresh this folder after fixing or replacing the files.")
-                        }
-                        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            items(tracks, key = { it.uri.toString() }) { track ->
-                                val selected = documentIdentity(track.uri) == playerInfo.currentId
-                                ListItem(
-                                    headlineContent = { Text(track.filename, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
-                                    leadingContent = { Icon(if (selected && playerInfo.isPlaying) Icons.Default.GraphicEq else Icons.Default.MusicNote, contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    trailingContent = {
-                                        selectedFolder?.let { TrackActionsMenu(track, it, actions, trackLocked(track)) }
-                                    },
-                                    modifier = Modifier.clickable(enabled = !actions.busy) {
-                                        controller?.let { active ->
-                                            val index = (0 until active.mediaItemCount).firstOrNull {
-                                                active.getMediaItemAt(it).mediaId == track.uri.toString()
-                                            } ?: return@let
-                                            active.seekTo(index, 0L)
-                                            active.play()
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+                Screen.PLAYER -> PlayerScreen(
+                    listState = playlistScroll,
+                    folder = selectedFolder,
+                    tracks = tracks,
+                    playback = playerInfo,
+                    controller = controller,
+                    actions = actions,
+                    trackLocked = ::trackLocked,
+                    loading = loading,
+                    noPlayableTracks = noPlayableTracks,
+                    onRefresh = {
+                        selectedFolder?.let { scope.launch { openFolder(it, autoPlay = false, restore = false, refresh = true) } }
+                    },
+                    onChooseFolder = { screen = Screen.FOLDERS }
+                )
                 Screen.DIAGNOSTICS -> PlayerDiagnosticsScreen(context.playerErrorLog) { screen = Screen.FOLDERS }
                 Screen.EQUALISER -> {
-                    Text("Equaliser", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Equaliser", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Text("Adjust the sound for this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(16.dp))
@@ -657,7 +598,7 @@ private fun MusicApp(
 }
 
 @Composable
-private fun EmptyMessage(title: String, detail: String) {
+internal fun EmptyMessage(title: String, detail: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
